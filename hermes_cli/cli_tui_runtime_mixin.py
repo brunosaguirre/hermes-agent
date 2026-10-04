@@ -136,10 +136,6 @@ class CLITuiRuntimeMixin:
             user_input, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(user_input)
             if _had_mouse_reports:
                 self._recover_terminal_input_modes(reason="mouse reports leaked into submitted input")
-            # Expand collapsed pastes before slash-command dispatch so command arguments
-            # carry the content inline instead of a host-local path.
-            if _PASTE_REF_RE.search(user_input):
-                user_input = self._expand_paste_references(user_input)
 
         # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier); a
         # seeded or leftover-/steer "stop" is the user's text for the model.
@@ -177,11 +173,16 @@ class CLITuiRuntimeMixin:
                     return
                 if _looks_like_slash_command(user_input):
                     from hermes_cli.cli_loops_mixin import queued_text
+                    # Only typed slash commands may expand before dispatch. Pasted data
+                    # must not become a bang command or an automatic attachment.
+                    user_input = self._expand_paste_references(user_input)
                     user_input = self._tui_run_slash_input(queued_text(user_input, original))
                     automatic = AutomaticPrompt(user_input or "")  # generated command seed
                     if user_input is None:
                         return
 
+        if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
+            user_input = self._expand_paste_references(user_input)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 
