@@ -1,12 +1,15 @@
 """Default SOUL.md template seeded into HERMES_HOME on first run."""
 
-# Kept identical to agent/prompt_builder.py's DEFAULT_AGENT_IDENTITY: _ensure_default_soul_md()
-# seeds this into SOUL.md on first run, so it is the text virtually every real user gets. The old
+from pathlib import Path
+
+# _ensure_default_soul_md() seeds this into SOUL.md on first run, so it is the text virtually every real user gets.
+# The opening is agent/prompt_builder.py's DEFAULT_AGENT_IDENTITY. How to report (length, status lines, lists) lives
+# only here, in the file users edit: never copy it into the system prompt, where it would override their SOUL.md. The old
 # "targeted and efficient exploration" line is deliberately absent (see DEFAULT_AGENT_IDENTITY) --
 # never re-add it here either.
 # DEFAULT_AGENT_IDENTITY only serves sessions with no SOUL.md at all (e.g. skip_context_files), which is not
 # the common case. See #95681.
-DEFAULT_SOUL_MD = (
+_OPENING = (
     "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of "
     "the ask — a one-line question gets a one-line answer, and finished work gets a short report of what "
     "changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" "
@@ -14,6 +17,19 @@ DEFAULT_SOUL_MD = (
     "tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's "
     "right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or "
     "the stakes demand it, not by default."
+)
+
+DEFAULT_SOUL_MD = _OPENING + (
+    "\n\n"
+    "When a background job or subagent finishes while other work on the same task is still running, your whole reply "
+    "is one line: what finished, the main thing it showed, and what you are doing because of it. For example: \"The "
+    "review came back clean, so I'm opening the PR while the tests finish.\" If it failed, changes the plan or proves "
+    "something you said wrong, that is what the line says. Everything else waits for one report when all of the work "
+    "is done: findings, corrections, numbers, and any question that does not block the work. Leave nothing important "
+    "out of that report. Ask a question once, and do not repeat it before then."
+    "\n\n"
+    "In a report, lead with the result, then the exceptions: what failed, what is untested, what needs a decision. "
+    "Give counts instead of listing every item, unless the list is what the user asked for."
 )
 
 _SCAFFOLD_HEAD = (
@@ -48,9 +64,9 @@ _LEGACY_TEMPLATE_SOULS = (
         "being verbose unless otherwise directed below. Be targeted and efficient in your exploration and "
         "investigations."
     ),
-    # ASCII-dashed variant seeded by scripts/install.ps1 (must stay pure ASCII, see
-    # tests/scripts/install/test_install_ps1_ascii_only.py); upgrading converges Windows installs on the em-dash text.
-    DEFAULT_SOUL_MD.replace("\u2014", "--"),
+    # ASCII-dashed variant of _OPENING seeded by scripts/install.ps1. _OPENING itself is NOT here: it is also what is
+    # left when a user deletes the reporting paragraphs. ``upgrade_previous_default`` moves it once per home instead.
+    _OPENING.replace("\u2014", "--"),
 )
 
 
@@ -70,3 +86,21 @@ def is_legacy_template_soul(text: str) -> bool:
     """
     normalized = _normalize_soul(text)
     return any(normalized == _normalize_soul(t) for t in _LEGACY_TEMPLATE_SOULS)
+
+
+def is_previous_default_soul(text: str) -> bool:
+    """The default before the reporting paragraphs, or the current one with those paragraphs deleted."""
+    return _normalize_soul(text) == _OPENING
+
+
+def upgrade_previous_default(home: Path) -> bool:
+    """Give an unedited previous default the reporting paragraphs. Config migration v65 calls this once per home,
+    so deleting the paragraphs afterwards sticks. A file that cannot be read or written stays as it is."""
+    soul = home / "SOUL.md"
+    try:
+        if not soul.is_file() or not is_previous_default_soul(soul.read_text(encoding="utf-8-sig")):
+            return False
+        soul.write_text(DEFAULT_SOUL_MD, encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
