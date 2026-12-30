@@ -4,6 +4,7 @@ Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) s
 in ``tools.memory_tool`` and is read lazily."""
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -67,12 +68,49 @@ def _scan_memory_content(content: str) -> Optional[str]:
     return _first_threat_message(content, scope="strict")
 
 
+_SSH_USER_RE = re.compile(r"((?:ssh|sftp)://)([^\s:@/\"]+)@", re.IGNORECASE)
+_ENV_PAIR_RE = re.compile(r"(?<![\w$])([A-Z][A-Z0-9_]*)=([\"']?)(?![<{$%])([^\s\"']*[^\s\"',.;)])\2")
+
+
+def mask_credentials(text: str) -> str:
+    """*text* with the credentials in it masked, for the model to read. The file keeps them. Notes are prose, so
+    only recognisable shapes and ``NAME=value`` pairs count; an SSH user name and a phone number are facts.
+    Follows ``security.redact_secrets``."""
+    from agent.redact import (  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+        _looks_like_opaque_credential, _mask_token_nonreusable, _redact_enabled, _should_redact_assignment,
+        redact_sensitive_text)
+    masked = redact_sensitive_text(text, file_read=True, keep_phone_numbers=True)
+    if not _redact_enabled():
+        return masked
+    users = [user for _, user in _SSH_USER_RE.findall(text)]
+    if len(users) == len(_SSH_USER_RE.findall(masked)):
+        names = iter(users)
+        masked = _SSH_USER_RE.sub(
+            lambda m: m[0] if _looks_like_opaque_credential(user := next(names)) else f"{m[1]}{user}@", masked)
+    return _ENV_PAIR_RE.sub(
+        lambda m: f"{m[1]}={m[2]}{_mask_token_nonreusable(m[3])}{m[2]}"
+        if _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)
+
+
+def mask_memory_reply(result: str) -> str:
+    """A memory tool reply (JSON) with every entry it quotes masked."""
+    def walk(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return mask_credentials(value) if isinstance(value, str) else value
+    reply = json.loads(result)
+    masked = walk(reply)
+    return result if masked == reply else json.dumps(masked, ensure_ascii=False)
+
+
 def prompt_safe_entry(entry: str, target: str, *, warn: bool = False) -> str:
-    """*entry* as the model may see it: a threat hit becomes a ``[BLOCKED: …]`` placeholder. Strict scope, same as
+    """*entry* as the model may see it: credentials masked, and a threat hit becomes a ``[BLOCKED: …]`` placeholder. Strict scope, same as
     writes. Text that starts with ``[BLOCKED:`` is scanned too: anyone can write that; a real placeholder scans clean."""
     findings = scan_for_threats(entry, scope="strict") if entry else None
     if not findings:
-        return entry
+        return mask_credentials(entry)
     filename = "USER.md" if target == "user" else "MEMORY.md"
     if warn:
         logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
@@ -175,7 +213,9 @@ def _substring_matches(entries: list[str], old_text: str) -> list[int]:
     needle = _normalize_for_match(old_text)
     if not any(c.isalnum() for c in needle):  # punctuation/space alone would select a whole entry
         return []
-    return [i for i, e in enumerate(entries) if needle in _normalize_for_match(e)]
+    folded = [i for i, e in enumerate(entries) if needle in _normalize_for_match(e)]
+    # The model reads an entry with its credentials masked and quotes that form back.
+    return folded or [i for i, e in enumerate(entries) if needle in _normalize_for_match(mask_credentials(e))]
 
 
 def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int], bool]:
@@ -272,6 +312,9 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
+    if not count and old_text in mask_credentials(entry):
+        return None, ("old_text covers a credential that is hidden here. Patch a span without it, or remove the "
+                      "entry and add it again."), "no_match"
     if not count:
         return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
                       "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"

@@ -56,7 +56,7 @@ def _apply_note(known: dict[str, list[str]], note: str) -> None:
 
 def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> None:
     """Replay one of this conversation's own ``memory`` calls. A refused or staged write names no target."""
-    from tools.memory_tool_store import _disk_text, prompt_safe_entry
+    from tools.memory_tool_store import _disk_text, mask_credentials, prompt_safe_entry
     args, result = json.loads(args) if isinstance(args, str) else args, json.JSONDecoder().raw_decode(result)[0]
     if not result.get("success") or result.get("target") not in known:
         return
@@ -73,7 +73,9 @@ def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> Non
         old, new = (None if text is None else _disk_text(text).strip() for text in (old, new))
         if old == new:
             continue
-        _swap(entries, old if old is None or old in entries else prompt_safe_entry(old, result["target"]), new)
+        if old is not None and old not in entries:  # the reply shows the masked form of an entry added in full
+            old = next((e for e in entries if mask_credentials(e) == old), prompt_safe_entry(old, result["target"]))
+        _swap(entries, old, new)
 
 
 def _known_entries(prompt: str, messages: list[Any]) -> dict[str, list[str]]:
