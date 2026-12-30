@@ -346,7 +346,7 @@ def _mask_quoted_phrase(match: re.Match[str]) -> str:
 
 
 def _redact_text(text: str) -> str:
-    return redact_approval_display(_QUOTED_VALUE_RE.sub(_mask_quoted_phrase, sanitize_display_text(text)), force=True)
+    return redact_approval_display(_QUOTED_VALUE_RE.sub(_mask_quoted_phrase, sanitize_display_text(text)), force=True, shell=False)
 
 
 def _redact_diff(diff: str) -> str:
@@ -421,7 +421,7 @@ def _write_approval_display(preview: Callable[[], tuple[str, dict | None]] | Non
     """``(prompt text, file_diff)``; the bare label when there is no preview or it cannot be built."""
     try:
         text, file_diff = preview() if preview is not None else (label, None)
-        return redact_approval_display(text), file_diff
+        return redact_approval_display(text, shell=False), file_diff
     except Exception:  # a broken preview must never skip the prompt
         logger.warning("write approval preview failed; prompting with the target label", exc_info=True)
         return redact_approval_display(label), None
